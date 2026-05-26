@@ -477,7 +477,7 @@ def configure_server_for_http():
                     jwt_signing_key_override, config.client_secret
                 )
 
-            if config.is_stateless_mode():
+            if config.stateless_mode:
                 from auth.stateless_oauth import StatelessOAuthProvider
 
                 hmac_key = bytes.fromhex(config.oauth_state_hmac_key)
