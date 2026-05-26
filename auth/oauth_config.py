@@ -66,6 +66,26 @@ class OAuthConfig:
                 "WORKSPACE_MCP_STATELESS_MODE requires MCP_ENABLE_OAUTH21=true"
             )
 
+        # HMAC key for stateless OAuth state signing
+        self.oauth_state_hmac_key = os.getenv("OAUTH_STATE_HMAC_KEY", "").strip()
+        if self.stateless_mode:
+            if not self.oauth_state_hmac_key:
+                raise ValueError(
+                    "WORKSPACE_MCP_STATELESS_MODE=true requires OAUTH_STATE_HMAC_KEY "
+                    "(64-char hex string = 32 bytes). Generate with: openssl rand -hex 32"
+                )
+            try:
+                key_bytes = bytes.fromhex(self.oauth_state_hmac_key)
+            except ValueError:
+                raise ValueError(
+                    "OAUTH_STATE_HMAC_KEY must be a 64-char hex string (32 bytes)"
+                )
+            if len(key_bytes) != 32:
+                raise ValueError(
+                    "OAUTH_STATE_HMAC_KEY must be a 64-char hex string (32 bytes), "
+                    f"got {len(self.oauth_state_hmac_key)} hex chars"
+                )
+
         # Service account (domain-wide delegation) configuration
         self.service_account_key_file = os.getenv("GOOGLE_SERVICE_ACCOUNT_KEY_FILE")
         self.service_account_key_json = os.getenv("GOOGLE_SERVICE_ACCOUNT_KEY_JSON")
