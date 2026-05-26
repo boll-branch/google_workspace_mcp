@@ -137,7 +137,14 @@ class StatelessOAuthProvider(ExternalOAuthProvider):
         self._scopes = required_scopes or []
 
     def get_routes(self, **kwargs) -> list[Route]:
-        protected_resource_routes = super().get_routes(**kwargs)
+        from mcp.server.auth.routes import create_protected_resource_routes
+
+        protected_resource_routes = create_protected_resource_routes(
+            resource_url=self.resource_server_url,
+            authorization_servers=[self._base_url],
+            scopes_supported=self._scopes,
+            resource_name="Google Workspace MCP",
+        )
 
         oauth_routes = [
             Route(
