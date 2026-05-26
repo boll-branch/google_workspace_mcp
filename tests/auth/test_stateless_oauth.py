@@ -77,3 +77,47 @@ class TestHMACStateSigning:
         wrong_key = bytes.fromhex("bb" * 32)
         with pytest.raises(ValueError, match="signature"):
             decode_signed_state(wrong_key, state)
+
+
+class TestAuthCodeWrapping:
+    def test_roundtrip(self):
+        """Wrap and unwrap an auth code with a code challenge."""
+        from auth.stateless_oauth import wrap_auth_code, unwrap_auth_code
+
+        code = wrap_auth_code("google_auth_code_123", "challenge_abc")
+        google_code, challenge = unwrap_auth_code(code)
+        assert google_code == "google_auth_code_123"
+        assert challenge == "challenge_abc"
+
+    def test_invalid_format_rejected(self):
+        """Auth codes without the separator must be rejected."""
+        from auth.stateless_oauth import unwrap_auth_code
+
+        bad_code = base64.urlsafe_b64encode(b"no_separator").rstrip(b"=").decode()
+        with pytest.raises(ValueError, match="format"):
+            unwrap_auth_code(bad_code)
+
+    def test_bad_encoding_rejected(self):
+        """Non-base64 auth codes must be rejected."""
+        from auth.stateless_oauth import unwrap_auth_code
+
+        with pytest.raises(ValueError, match="encoding"):
+            unwrap_auth_code("!!!not-base64!!!")
+
+
+class TestPKCEVerification:
+    def test_valid_s256_verifier(self):
+        """A correct code_verifier should pass PKCE S256 validation."""
+        from auth.stateless_oauth import verify_pkce_s256
+
+        verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        digest = hashlib.sha256(verifier.encode()).digest()
+        challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+        assert verify_pkce_s256(verifier, challenge) is True
+
+    def test_wrong_verifier_rejected(self):
+        """A wrong code_verifier should fail PKCE S256 validation."""
+        from auth.stateless_oauth import verify_pkce_s256
+
+        assert verify_pkce_s256("wrong_verifier", "wrong_challenge") is False
