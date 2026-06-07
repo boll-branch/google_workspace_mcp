@@ -5,6 +5,7 @@ This middleware intercepts MCP requests and sets the session context
 for use by tool functions.
 """
 
+import json
 import logging
 from typing import Callable, Any
 
@@ -16,9 +17,32 @@ from auth.oauth21_session_store import (
     SessionContextManager,
     extract_session_from_headers,
 )
-# OAuth 2.1 is now handled by FastMCP auth
+
+try:
+    from opentelemetry import trace
+    _tracer = trace.get_tracer("mcp-google-workspace")
+except ImportError:
+    _tracer = None
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_jsonrpc(body: bytes) -> tuple:
+    """Parse a JSON-RPC envelope to extract method, tool name, and request ID."""
+    try:
+        envelope = json.loads(body)
+    except (json.JSONDecodeError, ValueError):
+        return "", "", ""
+    method = envelope.get("method", "") or ""
+    request_id = ""
+    raw_id = envelope.get("id")
+    if raw_id is not None:
+        request_id = str(raw_id)
+    tool = ""
+    if method == "tools/call":
+        params = envelope.get("params") or {}
+        tool = params.get("name", "") or ""
+    return method, tool, request_id
 
 
 class MCPSessionMiddleware(BaseHTTPMiddleware):
@@ -31,13 +55,24 @@ class MCPSessionMiddleware(BaseHTTPMiddleware):
         """Process request and set session context."""
 
         logger.debug(
-            f"MCPSessionMiddleware processing request: {request.method} {request.url.path}"
+            "MCPSessionMiddleware processing request: %s %s",
+            request.method,
+            request.url.path,
         )
 
         # Skip non-MCP paths
         if not request.url.path.startswith("/mcp"):
-            logger.debug(f"Skipping non-MCP path: {request.url.path}")
+            logger.debug("Skipping non-MCP path: %s", request.url.path)
             return await call_next(request)
+
+        # ── Per-request telemetry: buffer body and parse JSON-RPC ───────
+        mcp_method = ""
+        mcp_tool = ""
+        mcp_request_id = ""
+        if request.method == "POST":
+            body = await request.body()
+            if body:
+                mcp_method, mcp_tool, mcp_request_id = _parse_jsonrpc(body)
 
         session_context = None
 
@@ -49,21 +84,32 @@ class MCPSessionMiddleware(BaseHTTPMiddleware):
             # Try to get OAuth 2.1 auth context from FastMCP
             auth_context = None
             user_email = None
+            user_sub = None
             mcp_session_id = None
             # Check for FastMCP auth context
             if hasattr(request.state, "auth"):
                 auth_context = request.state.auth
-                # Extract user email from auth claims if available
+                # Extract user identity from auth claims if available
                 if hasattr(auth_context, "claims") and auth_context.claims:
                     user_email = auth_context.claims.get("email")
+                    user_sub = auth_context.claims.get("sub")
 
             # Check for FastMCP session ID (from streamable HTTP transport)
             if hasattr(request.state, "session_id"):
                 mcp_session_id = request.state.session_id
-                logger.debug(f"Found FastMCP session ID: {mcp_session_id}")
+                logger.debug("Found FastMCP session ID: %s", mcp_session_id)
 
             # SECURITY: Do not decode JWT without verification
             # User email must come from verified sources only (FastMCP auth context)
+
+            # ── Emit OTel span + structured log for authenticated /mcp requests ──
+            _emit_telemetry(
+                user_email=user_email or "",
+                user_sub=user_sub or "",
+                mcp_method=mcp_method,
+                mcp_tool=mcp_tool,
+                mcp_request_id=mcp_request_id,
+            )
 
             # Build session context
             if session_id or auth_context or user_email or mcp_session_id:
@@ -89,8 +135,10 @@ class MCPSessionMiddleware(BaseHTTPMiddleware):
                 )
 
                 logger.debug(
-                    f"MCP request with session: session_id={session_context.session_id}, "
-                    f"user_id={session_context.user_id}, path={request.url.path}"
+                    "MCP request with session: session_id=%s, user_id=%s, path=%s",
+                    session_context.session_id,
+                    session_context.user_id,
+                    request.url.path,
                 )
 
             # Process request with session context
@@ -99,6 +147,43 @@ class MCPSessionMiddleware(BaseHTTPMiddleware):
                 return response
 
         except Exception as e:
-            logger.error(f"Error in MCP session middleware: {e}")
+            logger.error("Error in MCP session middleware: %s", e)
             # Continue without session context
             return await call_next(request)
+
+
+def _emit_telemetry(
+    *,
+    user_email: str,
+    user_sub: str,
+    mcp_method: str,
+    mcp_tool: str,
+    mcp_request_id: str,
+) -> None:
+    """Create an OTel span and emit a structured log line for an MCP request."""
+    if _tracer is not None:
+        span = trace.get_current_span()
+        if span is None or not span.is_recording():
+            span = _tracer.start_span("mcp.request")
+        if span.is_recording():
+            if user_email:
+                span.set_attribute("user.email", user_email)
+            if user_sub:
+                span.set_attribute("user.sub", user_sub)
+            span.set_attribute("mcp.method", mcp_method)
+            if mcp_tool:
+                span.set_attribute("mcp.tool", mcp_tool)
+            if mcp_request_id:
+                span.set_attribute("mcp.request_id", mcp_request_id)
+            span.end()
+
+    logger.info(
+        "mcp.request",
+        extra={
+            "user_email": user_email,
+            "user_sub": user_sub,
+            "mcp_method": mcp_method,
+            "mcp_tool": mcp_tool,
+            "mcp_request_id": mcp_request_id,
+        },
+    )

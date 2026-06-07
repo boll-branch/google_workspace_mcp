@@ -5,6 +5,7 @@ Provides visually appealing log formatting with emojis and consistent styling
 to match the safe_print output format.
 """
 
+import json
 import logging
 import os
 import re
@@ -116,6 +117,33 @@ class EnhancedLogFormatter(logging.Formatter):
 
         # If no specific pattern matches, return the original message
         return message
+
+
+class JSONLogFormatter(logging.Formatter):
+    """JSON formatter for structured logging in production deployments."""
+
+    _TELEMETRY_MAP = {
+        "user_email": "user.email",
+        "user_sub": "user.sub",
+        "mcp_method": "mcp.method",
+        "mcp_tool": "mcp.tool",
+        "mcp_request_id": "mcp.request_id",
+    }
+
+    def format(self, record: logging.LogRecord) -> str:
+        entry = {
+            "time": self.formatTime(record, self.datefmt),
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": record.getMessage(),
+        }
+        for attr, key in self._TELEMETRY_MAP.items():
+            val = getattr(record, attr, None)
+            if val is not None:
+                entry[key] = val
+        if record.exc_info and record.exc_info[0]:
+            entry["error"] = self.formatException(record.exc_info)
+        return json.dumps(entry, default=str)
 
 
 def setup_enhanced_logging(
