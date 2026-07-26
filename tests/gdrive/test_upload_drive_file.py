@@ -316,3 +316,40 @@ async def test_upload_drive_file_url_exceeds_size_cap(
             file_name="big.bin",
             file_url="https://example.com/big.bin",
         )
+
+
+# ---------------------------------------------------------------------------
+# API error propagation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_403_on_upload(
+    mock_resolve_folder, tmp_path, monkeypatch
+):
+    """A Drive 403 during upload propagates as HttpError for the
+    handle_http_errors decorator to translate into a friendly message."""
+    from googleapiclient.errors import HttpError
+
+    monkeypatch.setenv("ALLOWED_FILE_DIRS", str(tmp_path))
+    mock_resolve_folder.return_value = "folder123"
+    source = tmp_path / "report.pdf"
+    source.write_bytes(b"x" * 16)
+
+    service = Mock()
+    service.files().get().execute.return_value = {
+        "capabilities": {"canAddChildren": True}
+    }
+    resp = Mock(status=403, reason="Forbidden")
+    service.files().create().execute.side_effect = HttpError(
+        resp, b'{"error": {"message": "insufficient permissions"}}'
+    )
+
+    with pytest.raises(HttpError):
+        await _unwrap(upload_drive_file)(
+            service,
+            user_google_email="user@example.com",
+            file_name="report.pdf",
+            file_path=str(source),
+        )
