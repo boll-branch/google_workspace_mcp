@@ -35,6 +35,7 @@ drive:
     - update_drive_file
     - manage_drive_access
     - set_drive_file_permissions
+    - upload_drive_file
   complete:
     - get_drive_file_permissions
     - check_drive_file_public_access

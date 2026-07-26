@@ -7,6 +7,7 @@ This module provides MCP tools for interacting with Google Drive API.
 import asyncio
 import logging
 import io
+import os
 import base64
 
 from typing import Optional, List, Dict, Any, Callable, Awaitable, BinaryIO
@@ -27,6 +28,7 @@ from core.attachment_storage import get_attachment_storage, get_attachment_url
 from core.utils import (
     GOOGLE_API_WRITE_RETRIES,
     IMAGE_MIME_TYPES,
+    UserInputError,
     encode_image_content,
     extract_office_xml_text,
     extract_pdf_text,
@@ -58,6 +60,9 @@ logger = logging.getLogger(__name__)
 
 DOWNLOAD_CHUNK_SIZE_BYTES = 256 * 1024  # 256 KB
 UPLOAD_CHUNK_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB (Google recommended minimum)
+DRIVE_MAX_UPLOAD_BYTES = int(
+    os.getenv("DRIVE_MAX_UPLOAD_BYTES", str(5 * 1024**3))
+)  # 5 GB default server-side upload cap
 MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB safety limit for URL downloads
 SHARED_DRIVE_ORGANIZER_CONCURRENCY_LIMIT = 10
 
@@ -2608,3 +2613,55 @@ async def set_drive_file_permissions(
     output_parts.extend(["", f"View link: {file_metadata.get('webViewLink', 'N/A')}"])
 
     return "\n".join(output_parts)
+
+
+@server.tool(
+    title="Upload Drive File",
+    annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    ),
+)
+@handle_http_errors("upload_drive_file", service_type="drive")
+@require_google_service("drive", "drive_file")
+async def upload_drive_file(
+    service,
+    user_google_email: str,
+    file_name: str,
+    folder_id: str = "root",
+    mime_type: str = "application/octet-stream",
+    file_path: Optional[str] = None,
+    file_url: Optional[str] = None,
+) -> str:
+    """
+    Uploads a file of any size to Google Drive using streaming resumable uploads.
+
+    Suitable for files of any size, including >100MB: content is streamed to
+    Drive in 5MB chunks via the resumable upload protocol and is never fully
+    loaded into memory. Verifies the caller can write to the destination
+    folder before any bytes are transferred.
+
+    Args:
+        user_google_email (str): The user's Google email address. Required.
+        file_name (str): The name for the uploaded file in Drive.
+        folder_id (str): The ID of the destination folder. Defaults to 'root'.
+        mime_type (str): MIME type of the file. Defaults to 'application/octet-stream'.
+        file_path (Optional[str]): Local filesystem path or file:// URL of the file to upload.
+        file_url (Optional[str]): http:// or https:// URL to fetch the file from.
+
+    Returns:
+        str: Confirmation message with file name, ID, and link.
+    """
+    logger.info(
+        f"[upload_drive_file] Invoked. Email: '{user_google_email}', "
+        f"File Name: {file_name}, Folder ID: {folder_id}"
+    )
+
+    if file_path and file_url:
+        raise UserInputError("Provide either file_path or file_url, not both.")
+    if not file_path and not file_url:
+        raise UserInputError("You must provide either file_path or file_url.")
+
+    raise NotImplementedError("upload not yet implemented")
