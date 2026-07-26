@@ -2623,13 +2623,15 @@ async def _check_folder_upload_access(
         service.files()
         .get(
             fileId=resolved_folder_id,
-            fields="capabilities",
+            fields="capabilities,ownedByMe",
             supportsAllDrives=True,
         )
         .execute
     )
-    if not folder_meta.get("capabilities", {}).get("canAddChildren"):
-        raise Exception(
+    can_add = folder_meta.get("capabilities", {}).get("canAddChildren")
+    owned_by_me = folder_meta.get("ownedByMe", False)
+    if not can_add and not owned_by_me:
+        raise PermissionError(
             f"You do not have permission to upload to folder '{folder_id}'. "
             "Ensure you have at least Editor access."
         )
@@ -2658,7 +2660,7 @@ def _resolve_local_upload_path(file_path: str) -> Path:
             if get_transport_mode() == "streamable-http"
             else ""
         )
-        raise Exception(f"Path is not a file: {file_path}.{extra}")
+        raise UserInputError(f"Path is not a file: {file_path}.{extra}")
     return path_obj
 
 
@@ -2720,6 +2722,7 @@ async def upload_drive_file(
         mime_type (str): MIME type of the file. Defaults to 'application/octet-stream'.
         file_path (Optional[str]): Local filesystem path or file:// URL of the file to upload.
         file_url (Optional[str]): http:// or https:// URL to fetch the file from.
+            URL-sourced uploads are additionally subject to a 2 GB download limit.
 
     Returns:
         str: Confirmation message with file name, ID, and link.

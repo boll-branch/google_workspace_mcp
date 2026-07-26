@@ -73,7 +73,7 @@ async def test_upload_drive_file_no_folder_permission(mock_resolve_folder):
     mock_resolve_folder.return_value = "folder123"
     service = _mock_service_with_capabilities(can_add_children=False)
 
-    with pytest.raises(Exception, match="do not have permission to upload"):
+    with pytest.raises(PermissionError, match="do not have permission to upload"):
         await _unwrap(upload_drive_file)(
             service,
             user_google_email="user@example.com",
@@ -91,7 +91,7 @@ async def test_upload_drive_file_missing_capabilities_denied(mock_resolve_folder
     service = Mock()
     service.files().get().execute.return_value = {}
 
-    with pytest.raises(Exception, match="do not have permission to upload"):
+    with pytest.raises(PermissionError, match="do not have permission to upload"):
         await _unwrap(upload_drive_file)(
             service,
             user_google_email="user@example.com",
@@ -99,6 +99,38 @@ async def test_upload_drive_file_missing_capabilities_denied(mock_resolve_folder
             folder_id="folder123",
             file_path="/tmp/report.pdf",
         )
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_owned_root_without_capabilities(
+    mock_resolve_folder, tmp_path, monkeypatch
+):
+    """Owned folder without capabilities key (e.g. My Drive root) allows upload."""
+    monkeypatch.setenv("ALLOWED_FILE_DIRS", str(tmp_path))
+    mock_resolve_folder.return_value = "root"
+    source = tmp_path / "report.pdf"
+    source.write_bytes(b"x" * 1024)
+
+    service = Mock()
+    # Folder metadata has ownedByMe=True but no capabilities key
+    service.files().get().execute.return_value = {"ownedByMe": True}
+    service.files().create().execute.return_value = {
+        "id": "file123",
+        "name": "report.pdf",
+        "webViewLink": "https://drive.google.com/file/d/file123/view",
+    }
+
+    result = await _unwrap(upload_drive_file)(
+        service,
+        user_google_email="user@example.com",
+        file_name="report.pdf",
+        folder_id="root",
+        mime_type="application/pdf",
+        file_path=str(source),
+    )
+
+    assert "Successfully uploaded" in result
 
 
 # ---------------------------------------------------------------------------

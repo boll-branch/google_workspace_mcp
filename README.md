@@ -1594,7 +1594,7 @@ The credential store automatically handles credential serialization, expiry pars
   export ALLOWED_FILE_DIRS="/home/user/documents:/data/shared"
   ```
   The managed attachment directory is controlled by `WORKSPACE_ATTACHMENT_DIR` and remains allowed even when `ALLOWED_FILE_DIRS` is set. Regardless of the allowlist, access to sensitive paths (`.env`, `.ssh/`, `.aws/`, `/etc/shadow`, credential files, etc.) is always blocked.
-- **Upload Size Cap**: `upload_drive_file` rejects files larger than 5 GB by default. Set the `DRIVE_MAX_UPLOAD_BYTES` environment variable to adjust.
+- **Upload Size Cap**: `upload_drive_file` rejects files larger than 5 GB by default. Set the `DRIVE_MAX_UPLOAD_BYTES` environment variable to adjust. URL-sourced uploads are additionally subject to a 2 GB download limit.
 - **Indirect Prompt Injection**: In agentic clients, email bodies, documents, and calendar events can contain malicious instructions that try to coerce the model into exfiltrating local files. Do not broaden `ALLOWED_FILE_DIRS` unless you trust the client, the model behavior, and the data sources it can read.
 
 ---
