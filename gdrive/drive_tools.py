@@ -2635,6 +2635,56 @@ async def _check_folder_upload_access(
         )
 
 
+def _resolve_local_upload_path(file_path: str) -> Path:
+    """Resolve a local path or file:// URL to a validated file Path."""
+    parsed = urlparse(file_path)
+    if parsed.scheme == "file":
+        raw_path = parsed.path or ""
+        netloc = parsed.netloc
+        if netloc and netloc.lower() != "localhost":
+            raw_path = f"//{netloc}{raw_path}"
+        file_path = url2pathname(raw_path)
+    elif parsed.scheme in ("http", "https"):
+        raise UserInputError(
+            "file_path must be a local path or file:// URL. "
+            "Use file_url for http(s) URLs."
+        )
+
+    path_obj = validate_file_path(file_path)
+    if not path_obj.is_file():
+        extra = (
+            " In streamable-http/Docker deployments, mount the file into the "
+            "container or provide an HTTP(S) URL via file_url."
+            if get_transport_mode() == "streamable-http"
+            else ""
+        )
+        raise Exception(f"Path is not a file: {file_path}.{extra}")
+    return path_obj
+
+
+async def _execute_streaming_upload(
+    service, file_metadata: Dict[str, Any], stream, mime_type: str
+) -> Dict[str, Any]:
+    """Upload an open binary stream to Drive with resumable chunked transfer."""
+    media = MediaIoBaseUpload(
+        stream,
+        mimetype=mime_type,
+        resumable=True,
+        chunksize=UPLOAD_CHUNK_SIZE_BYTES,
+    )
+    return await asyncio.to_thread(
+        service.files()
+        .create(
+            body=file_metadata,
+            media_body=media,
+            fields="id, name, webViewLink",
+            supportsAllDrives=True,
+        )
+        .execute,
+        num_retries=GOOGLE_API_WRITE_RETRIES,
+    )
+
+
 @server.tool(
     title="Upload Drive File",
     annotations=ToolAnnotations(
@@ -2687,4 +2737,40 @@ async def upload_drive_file(
     resolved_folder_id = await resolve_folder_id(service, folder_id)
     await _check_folder_upload_access(service, folder_id, resolved_folder_id)
 
-    raise NotImplementedError("upload not yet implemented")
+    file_metadata = {
+        "name": file_name,
+        "parents": [resolved_folder_id],
+        "mimeType": mime_type,
+    }
+
+    if file_path:
+        path_obj = _resolve_local_upload_path(file_path)
+        file_size = await asyncio.to_thread(os.path.getsize, path_obj)
+        if file_size > DRIVE_MAX_UPLOAD_BYTES:
+            raise UserInputError(
+                f"File size {file_size} bytes exceeds the upload limit of "
+                f"{DRIVE_MAX_UPLOAD_BYTES} bytes. "
+                "Set DRIVE_MAX_UPLOAD_BYTES to increase."
+            )
+        logger.info(
+            f"[upload_drive_file] Streaming {file_size} bytes from local file "
+            f"{path_obj} in {UPLOAD_CHUNK_SIZE_BYTES}-byte chunks."
+        )
+        stream = await asyncio.to_thread(open, path_obj, "rb")
+        try:
+            created_file = await _execute_streaming_upload(
+                service, file_metadata, stream, mime_type
+            )
+        finally:
+            await asyncio.to_thread(stream.close)
+    else:
+        raise NotImplementedError("URL upload not yet implemented")
+
+    link = created_file.get("webViewLink", "No link available")
+    confirmation_message = (
+        f"Successfully uploaded file '{created_file.get('name', file_name)}' "
+        f"(ID: {created_file.get('id', 'N/A')}) to folder '{folder_id}' "
+        f"for {user_google_email}. Link: {link}"
+    )
+    logger.info(f"[upload_drive_file] {confirmation_message}")
+    return confirmation_message

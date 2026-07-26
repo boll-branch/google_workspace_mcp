@@ -99,3 +99,146 @@ async def test_upload_drive_file_missing_capabilities_denied(mock_resolve_folder
             folder_id="folder123",
             file_path="/tmp/report.pdf",
         )
+
+
+# ---------------------------------------------------------------------------
+# Local file path uploads
+# ---------------------------------------------------------------------------
+
+
+def _mock_upload_service() -> Mock:
+    """Service mock where the folder pre-check passes and create() succeeds."""
+    service = Mock()
+    service.files().get().execute.return_value = {
+        "capabilities": {"canAddChildren": True}
+    }
+    service.files().create().execute.return_value = {
+        "id": "file123",
+        "name": "report.pdf",
+        "webViewLink": "https://drive.google.com/file/d/file123/view",
+    }
+    return service
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_local_path_success(
+    mock_resolve_folder, tmp_path, monkeypatch
+):
+    """A local file uploads via a streaming handle and returns confirmation."""
+    monkeypatch.setenv("ALLOWED_FILE_DIRS", str(tmp_path))
+    mock_resolve_folder.return_value = "folder123"
+    source = tmp_path / "report.pdf"
+    source.write_bytes(b"x" * 1024)
+    service = _mock_upload_service()
+
+    result = await _unwrap(upload_drive_file)(
+        service,
+        user_google_email="user@example.com",
+        file_name="report.pdf",
+        folder_id="folder123",
+        mime_type="application/pdf",
+        file_path=str(source),
+    )
+
+    assert "Successfully uploaded file 'report.pdf'" in result
+    assert "file123" in result
+    create_kwargs = service.files().create.call_args.kwargs
+    assert create_kwargs["supportsAllDrives"] is True
+    assert create_kwargs["body"]["parents"] == ["folder123"]
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_uses_resumable_chunked_upload(
+    mock_resolve_folder, tmp_path, monkeypatch
+):
+    """The upload uses MediaIoBaseUpload with resumable=True and 5MB chunks."""
+    from gdrive.drive_tools import UPLOAD_CHUNK_SIZE_BYTES
+
+    monkeypatch.setenv("ALLOWED_FILE_DIRS", str(tmp_path))
+    mock_resolve_folder.return_value = "folder123"
+    source = tmp_path / "big.bin"
+    source.write_bytes(b"x" * 1024)
+    service = _mock_upload_service()
+
+    with patch("gdrive.drive_tools.MediaIoBaseUpload") as mock_media:
+        await _unwrap(upload_drive_file)(
+            service,
+            user_google_email="user@example.com",
+            file_name="big.bin",
+            file_path=str(source),
+        )
+
+    media_kwargs = mock_media.call_args.kwargs
+    assert media_kwargs["resumable"] is True
+    assert media_kwargs["chunksize"] == UPLOAD_CHUNK_SIZE_BYTES
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_never_reads_into_memory(
+    mock_resolve_folder, tmp_path, monkeypatch
+):
+    """The whole file is never loaded into memory (no Path.read_bytes)."""
+    from pathlib import Path as _Path
+
+    monkeypatch.setenv("ALLOWED_FILE_DIRS", str(tmp_path))
+    mock_resolve_folder.return_value = "folder123"
+    source = tmp_path / "big.bin"
+    source.write_bytes(b"x" * 1024)
+    service = _mock_upload_service()
+
+    def _fail_read_bytes(self):
+        raise AssertionError("read_bytes() must not be used for uploads")
+
+    monkeypatch.setattr(_Path, "read_bytes", _fail_read_bytes)
+
+    result = await _unwrap(upload_drive_file)(
+        service,
+        user_google_email="user@example.com",
+        file_name="big.bin",
+        file_path=str(source),
+    )
+    assert "Successfully uploaded" in result
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_exceeds_size_cap(
+    mock_resolve_folder, tmp_path, monkeypatch
+):
+    """Files over DRIVE_MAX_UPLOAD_BYTES are rejected with an actionable error."""
+    monkeypatch.setenv("ALLOWED_FILE_DIRS", str(tmp_path))
+    monkeypatch.setattr("gdrive.drive_tools.DRIVE_MAX_UPLOAD_BYTES", 10)
+    mock_resolve_folder.return_value = "folder123"
+    source = tmp_path / "big.bin"
+    source.write_bytes(b"x" * 100)
+    service = _mock_upload_service()
+
+    with pytest.raises(UserInputError, match="DRIVE_MAX_UPLOAD_BYTES"):
+        await _unwrap(upload_drive_file)(
+            service,
+            user_google_email="user@example.com",
+            file_name="big.bin",
+            file_path=str(source),
+        )
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_nonexistent_path(
+    mock_resolve_folder, tmp_path, monkeypatch
+):
+    """A missing local file raises an error naming the path."""
+    monkeypatch.setenv("ALLOWED_FILE_DIRS", str(tmp_path))
+    mock_resolve_folder.return_value = "folder123"
+    service = _mock_upload_service()
+
+    with pytest.raises(Exception, match="does not exist"):
+        await _unwrap(upload_drive_file)(
+            service,
+            user_google_email="user@example.com",
+            file_name="ghost.bin",
+            file_path=str(tmp_path / "ghost.bin"),
+        )
