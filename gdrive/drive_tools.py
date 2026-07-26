@@ -2615,6 +2615,26 @@ async def set_drive_file_permissions(
     return "\n".join(output_parts)
 
 
+async def _check_folder_upload_access(
+    service, folder_id: str, resolved_folder_id: str
+) -> None:
+    """Raise if the user cannot create files inside the target folder."""
+    folder_meta = await asyncio.to_thread(
+        service.files()
+        .get(
+            fileId=resolved_folder_id,
+            fields="capabilities",
+            supportsAllDrives=True,
+        )
+        .execute
+    )
+    if not folder_meta.get("capabilities", {}).get("canAddChildren"):
+        raise Exception(
+            f"You do not have permission to upload to folder '{folder_id}'. "
+            "Ensure you have at least Editor access."
+        )
+
+
 @server.tool(
     title="Upload Drive File",
     annotations=ToolAnnotations(
@@ -2663,5 +2683,8 @@ async def upload_drive_file(
         raise UserInputError("Provide either file_path or file_url, not both.")
     if not file_path and not file_url:
         raise UserInputError("You must provide either file_path or file_url.")
+
+    resolved_folder_id = await resolve_folder_id(service, folder_id)
+    await _check_folder_upload_access(service, folder_id, resolved_folder_id)
 
     raise NotImplementedError("upload not yet implemented")

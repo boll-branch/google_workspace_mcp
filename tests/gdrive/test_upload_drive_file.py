@@ -51,3 +51,51 @@ async def test_upload_drive_file_no_inputs_raises():
             user_google_email="user@example.com",
             file_name="report.pdf",
         )
+
+
+# ---------------------------------------------------------------------------
+# Folder access pre-check
+# ---------------------------------------------------------------------------
+
+
+def _mock_service_with_capabilities(can_add_children: bool) -> Mock:
+    service = Mock()
+    service.files().get().execute.return_value = {
+        "capabilities": {"canAddChildren": can_add_children}
+    }
+    return service
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_no_folder_permission(mock_resolve_folder):
+    """canAddChildren=False fails fast with a clear permission error."""
+    mock_resolve_folder.return_value = "folder123"
+    service = _mock_service_with_capabilities(can_add_children=False)
+
+    with pytest.raises(Exception, match="do not have permission to upload"):
+        await _unwrap(upload_drive_file)(
+            service,
+            user_google_email="user@example.com",
+            file_name="report.pdf",
+            folder_id="folder123",
+            file_path="/tmp/report.pdf",
+        )
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_missing_capabilities_denied(mock_resolve_folder):
+    """A folder response without capabilities is treated as no access."""
+    mock_resolve_folder.return_value = "folder123"
+    service = Mock()
+    service.files().get().execute.return_value = {}
+
+    with pytest.raises(Exception, match="do not have permission to upload"):
+        await _unwrap(upload_drive_file)(
+            service,
+            user_google_email="user@example.com",
+            file_name="report.pdf",
+            folder_id="folder123",
+            file_path="/tmp/report.pdf",
+        )
