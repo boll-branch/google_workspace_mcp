@@ -242,3 +242,77 @@ async def test_upload_drive_file_nonexistent_path(
             file_name="ghost.bin",
             file_path=str(tmp_path / "ghost.bin"),
         )
+
+
+# ---------------------------------------------------------------------------
+# URL uploads
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools._stream_url_with_validation", new_callable=AsyncMock)
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_url_success(mock_resolve_folder, mock_stream):
+    """An https URL is streamed to a temp file and uploaded."""
+    mock_resolve_folder.return_value = "folder123"
+
+    async def _fake_stream(url, write_chunk):
+        await write_chunk(b"x" * 1024)
+        return 1024, "application/pdf"
+
+    mock_stream.side_effect = _fake_stream
+    service = _mock_upload_service()
+
+    result = await _unwrap(upload_drive_file)(
+        service,
+        user_google_email="user@example.com",
+        file_name="report.pdf",
+        folder_id="folder123",
+        file_url="https://example.com/report.pdf",
+    )
+
+    assert "Successfully uploaded" in result
+    mock_stream.assert_awaited_once()
+    assert mock_stream.call_args.args[0] == "https://example.com/report.pdf"
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_url_bad_scheme(mock_resolve_folder):
+    """Non-http(s) schemes on file_url are rejected."""
+    mock_resolve_folder.return_value = "folder123"
+    service = _mock_upload_service()
+
+    with pytest.raises(UserInputError, match="Unsupported URL scheme"):
+        await _unwrap(upload_drive_file)(
+            service,
+            user_google_email="user@example.com",
+            file_name="report.pdf",
+            file_url="ftp://example.com/report.pdf",
+        )
+
+
+@pytest.mark.asyncio
+@patch("gdrive.drive_tools._stream_url_with_validation", new_callable=AsyncMock)
+@patch("gdrive.drive_tools.resolve_folder_id", new_callable=AsyncMock)
+async def test_upload_drive_file_url_exceeds_size_cap(
+    mock_resolve_folder, mock_stream, monkeypatch
+):
+    """URL downloads that exceed the cap are rejected mid-stream."""
+    monkeypatch.setattr("gdrive.drive_tools.DRIVE_MAX_UPLOAD_BYTES", 10)
+    mock_resolve_folder.return_value = "folder123"
+
+    async def _fake_stream(url, write_chunk):
+        await write_chunk(b"x" * 100)
+        return 100, None
+
+    mock_stream.side_effect = _fake_stream
+    service = _mock_upload_service()
+
+    with pytest.raises(UserInputError, match="DRIVE_MAX_UPLOAD_BYTES"):
+        await _unwrap(upload_drive_file)(
+            service,
+            user_google_email="user@example.com",
+            file_name="big.bin",
+            file_url="https://example.com/big.bin",
+        )

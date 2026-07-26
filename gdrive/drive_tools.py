@@ -2764,7 +2764,39 @@ async def upload_drive_file(
         finally:
             await asyncio.to_thread(stream.close)
     else:
-        raise NotImplementedError("URL upload not yet implemented")
+        parsed_url = urlparse(file_url)
+        if parsed_url.scheme not in ("http", "https"):
+            raise UserInputError(
+                f"Unsupported URL scheme '{parsed_url.scheme}'. "
+                "Only http:// and https:// are supported."
+            )
+
+        logger.info(
+            f"[upload_drive_file] Streaming from URL {_redact_url(file_url)}"
+        )
+        with NamedTemporaryFile() as temp_file:
+            downloaded_bytes = 0
+
+            async def _write_chunk(chunk: bytes) -> None:
+                nonlocal downloaded_bytes
+                downloaded_bytes += len(chunk)
+                if downloaded_bytes > DRIVE_MAX_UPLOAD_BYTES:
+                    raise UserInputError(
+                        f"Download exceeds the upload limit of "
+                        f"{DRIVE_MAX_UPLOAD_BYTES} bytes. "
+                        "Set DRIVE_MAX_UPLOAD_BYTES to increase."
+                    )
+                await asyncio.to_thread(temp_file.write, chunk)
+
+            await _stream_url_with_validation(file_url, _write_chunk)
+            await asyncio.to_thread(temp_file.seek, 0)
+            logger.info(
+                f"[upload_drive_file] Downloaded {downloaded_bytes} bytes; "
+                "starting Drive upload."
+            )
+            created_file = await _execute_streaming_upload(
+                service, file_metadata, temp_file, mime_type
+            )
 
     link = created_file.get("webViewLink", "No link available")
     confirmation_message = (
