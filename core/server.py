@@ -477,8 +477,29 @@ def configure_server_for_http():
                     jwt_signing_key_override, config.client_secret
                 )
 
+            if config.stateless_mode:
+                from auth.stateless_oauth import StatelessOAuthProvider
+
+                hmac_key = bytes.fromhex(config.oauth_state_hmac_key)
+                provider = StatelessOAuthProvider(
+                    hmac_key=hmac_key,
+                    client_id=config.client_id,
+                    client_secret=config.client_secret,
+                    base_url=config.get_oauth_base_url(),
+                    redirect_path="/auth/callback",
+                    required_scopes=provider_valid_scopes,
+                    resource_server_url=config.get_oauth_base_url(),
+                )
+                server.auth = provider
+
+                logger.info("OAuth 2.1 enabled in STATELESS mode (no server-side storage)")
+                logger.info(
+                    "HMAC-signed state tokens, pass-through Google tokens, "
+                    "horizontally scalable"
+                )
+
             # Check if external OAuth provider is configured
-            if config.is_external_oauth21_provider():
+            elif config.is_external_oauth21_provider():
                 # External OAuth mode: use custom provider that handles ya29.* access tokens
                 from auth.external_oauth_provider import ExternalOAuthProvider
 

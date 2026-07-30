@@ -88,8 +88,9 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 reload_oauth_config()
 
+_log_level = logging.DEBUG if os.getenv("LOG_LEVEL", "").strip().lower() == "debug" else logging.INFO
 logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    level=_log_level, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
 
@@ -157,34 +158,42 @@ def safe_print(text):
 
 
 def configure_safe_logging():
-    """Replace console handlers with ASCII-safe formatters for Windows compatibility."""
+    """Replace console handlers with appropriate formatters.
 
-    class SafeEnhancedFormatter(EnhancedLogFormatter):
-        """Enhanced ASCII formatter with additional Windows safety."""
+    When LOG_FORMAT=json, uses JSONLogFormatter for structured Datadog ingestion.
+    Otherwise falls back to the ASCII-safe enhanced formatter.
+    """
+    log_format = os.getenv("LOG_FORMAT", "").strip().lower()
 
-        def format(self, record):
-            """Format a log record, falling back to ASCII if encoding fails."""
-            try:
-                return super().format(record)
-            except UnicodeEncodeError:
-                # Fallback to ASCII-safe formatting
-                service_prefix = self._get_ascii_prefix(record.name, record.levelname)
-                safe_msg = (
-                    str(record.getMessage())
-                    .encode("ascii", errors="replace")
-                    .decode("ascii")
-                )
-                return f"{service_prefix} {safe_msg}"
+    if log_format == "json":
+        from core.log_formatter import JSONLogFormatter
 
-    # Replace all console handlers' formatters with safe enhanced ones
+        formatter = JSONLogFormatter()
+    else:
+
+        class SafeEnhancedFormatter(EnhancedLogFormatter):
+            """Enhanced ASCII formatter with additional Windows safety."""
+
+            def format(self, record):
+                try:
+                    return super().format(record)
+                except UnicodeEncodeError:
+                    service_prefix = self._get_ascii_prefix(record.name, record.levelname)
+                    safe_msg = (
+                        str(record.getMessage())
+                        .encode("ascii", errors="replace")
+                        .decode("ascii")
+                    )
+                    return f"{service_prefix} {safe_msg}"
+
+        formatter = SafeEnhancedFormatter(use_colors=True)
+
     for handler in logging.root.handlers:
-        # Only apply to console/stream handlers, keep file handlers as-is
         if isinstance(handler, logging.StreamHandler) and handler.stream.name in [
             "<stderr>",
             "<stdout>",
         ]:
-            safe_formatter = SafeEnhancedFormatter(use_colors=True)
-            handler.setFormatter(safe_formatter)
+            handler.setFormatter(formatter)
 
 
 def resolve_permissions_mode_selection(
